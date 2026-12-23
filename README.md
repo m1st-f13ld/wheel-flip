@@ -1,48 +1,64 @@
-# wheelflip
+# Wheelflip
 
-Традиционная прокрутка для колеса мыши, натуральная — для тачпада. macOS, Rust, без сторонних приложений.
+**Use traditional mouse wheel scrolling and natural trackpad scrolling on the same Mac.** Wheelflip is a small background utility written in Rust. It reverses the scroll wheel and leaves smooth scrolling on trackpads and Magic Mouse unchanged.
 
-В macOS одна галочка «Натуральная прокрутка» действует сразу и на тачпад, и на мышь. wheelflip встраивается в поток событий ввода (`CGEventTap`), узнаёт прокрутку колесом мыши и переворачивает её. Тачпад не трогает.
+## Install
 
-## Установка
+Leave **Natural scrolling** on in System Settings. With Git and Rust 1.89 or later installed, run these commands in Terminal.
 
-```bash
-cargo build --release
+```sh
+git clone https://github.com/mistfield/wheel-flip.git
+cd wheel-flip
+cargo build --release --locked
 ./target/release/wheelflip install
 ```
 
-Затем один раз: **Системные настройки → Конфиденциальность и безопасность → Универсальный доступ → включить Wheelflip**. Без этого разрешения macOS не даёт программам менять события ввода, а выдать его программно нельзя. Как только оно включено, wheelflip заработает сам.
+Open **System Settings → Privacy & Security → Accessibility** and enable **Wheelflip**. macOS requires this permission to change scroll events. Wheelflip starts working as soon as you grant access and starts automatically at login.
 
-«Натуральная прокрутка» в настройках должна остаться **включённой**.
+By default, Wheelflip reverses both axes of the mouse wheel. To reverse only vertical scrolling, use `./target/release/wheelflip install --no-horizontal` for the last step.
 
-## Команды
+## Commands
 
-| Команда | Что делает |
-|---|---|
-| `wheelflip install` | установить и запускать при входе в систему |
-| `wheelflip status` | работает ли, есть ли разрешение, последние записи журнала |
-| `wheelflip monitor` | печатать события прокрутки (диагностика) |
-| `wheelflip uninstall` | остановить и удалить всё установленное |
-| `wheelflip run` | работать в текущем терминале (так запускает автозапуск) |
+Run these from the repository folder. Terminal messages are in Russian.
 
-Параметр `--no-horizontal` для `install` и `run` оставляет горизонтальную прокрутку мыши как есть.
+| Command | What it does |
+| --- | --- |
+| `./target/release/wheelflip status` | Show the running state, permission status and recent log entries. |
+| `./target/release/wheelflip monitor` | Print scroll events without changing them. Press Ctrl+C to stop. |
+| `./target/release/wheelflip run` | Run in the foreground. The login agent uses this command too. It accepts `--no-horizontal`. |
+| `./target/release/wheelflip install` | Install or update the app and start it at login. |
+| `./target/release/wheelflip uninstall` | Stop Wheelflip and remove the installed app, login agent and log. |
+| `./target/release/wheelflip help` | List commands and options. |
+| `./target/release/wheelflip version` | Print the version. |
 
-## Как это устроено
+## Update
 
-- **Мышь или тачпад?** У каждого события прокрутки macOS заполняет поле `kCGScrollWheelEventIsContinuous`: колесо мыши шлёт пошаговые события (0), тачпад и Magic Mouse — плавные (1).
-- **Переворот.** Сдвиг записан в событии трижды: строки, строки с ускорением и пиксели. Меняем знак у всех. Порядок важен: запись целого числа строк заставляет CoreGraphics пересчитать два других поля и потерять ускорение, поэтому она идёт первой (это проверяет тест `invert_keeps_acceleration`).
-- **Надёжность.** Если macOS выключит перехват (так бывает под нагрузкой), wheelflip включает его обратно. Если разрешение отзовут — ждёт, пока его вернут. Второй экземпляр не запустится: два перехвата перевернули бы прокрутку дважды.
-- **Разрешение.** На вопрос «есть ли разрешение» macOS отвечает процессу честно только в первый раз, дальше — из памяти процесса (это выяснилось на практике). Поэтому, пока wheelflip ждёт, он перепроверяет разрешение в свежем дочернем процессе (`wheelflip --check-access`), а получив его — сам перезапускается начисто.
-- **Автозапуск.** `install` собирает крошечное приложение `~/Library/Application Support/Wheelflip/Wheelflip.app` (чтобы в настройках было понятное имя) и LaunchAgent `~/Library/LaunchAgents/local.wheelflip.plist`. Журнал: `~/Library/Logs/wheelflip.log`.
+From the repository folder, pull the latest changes and reinstall. Include `--no-horizontal` again if you use it.
 
-## Обновление
+```sh
+git pull --ff-only
+cargo build --release --locked
+./target/release/wheelflip install
+```
 
-Пересобрать и снова выполнить `wheelflip install`. Новая сборка для macOS — новая программа, поэтому `install` сбросит старое разрешение и попросит включить его заново.
+If the build signature changes, the installer resets the old permissions. Enable **Wheelflip** in Accessibility again when prompted.
 
-## Устройство кода
+## How it works
 
-- `src/scroll.rs` — как отличить колесо от тачпада и перевернуть событие (+ тесты на настоящих событиях CoreGraphics)
-- `src/tap.rs` — перехват событий и главный цикл
-- `src/agent.rs` — install / uninstall / status
-- `src/permissions.rs` — разрешение «Универсальный доступ»
-- `src/ffi.rs` — привязки к системным фреймворкам macOS
+macOS uses one **Natural scrolling** setting for the mouse and trackpad. Wheelflip uses a Core Graphics event tap (`CGEventTap`) to reverse discrete wheel events while leaving continuous events alone.
+
+- [Scroll direction](src/scroll.rs) depends on `kCGScrollWheelEventIsContinuous`. A value of zero identifies discrete wheel events. Wheelflip reads the whole-line, accelerated fractional-line and pixel deltas before reversing their signs. It writes whole lines first because Core Graphics recalculates the other two fields on that write. The `invert_keeps_acceleration` test checks this with a real Core Graphics event.
+- [The event loop](src/tap.rs) re-enables the tap if macOS disables it under load. If you revoke access, Wheelflip waits for permission to return.
+- [Permission checks](src/permissions.rs) run in a fresh child process with `--check-access` while Wheelflip waits. This avoids stale results cached by macOS. Wheelflip restarts itself once access is granted.
+- [The login agent](src/agent.rs) starts Wheelflip through `launchd`. A lock prevents two instances from reversing each event twice.
+- [Native bindings](src/ffi.rs) connect the Rust code to macOS frameworks.
+
+Run `cargo test --locked` to test the event handling, command-line options and login agent configuration.
+
+## Installed files
+
+| File | Purpose |
+| --- | --- |
+| `~/Library/Application Support/Wheelflip/Wheelflip.app` | Background app listed in Accessibility |
+| `~/Library/LaunchAgents/local.wheelflip.plist` | Login agent configuration |
+| `~/Library/Logs/wheelflip.log` | Activity log |
